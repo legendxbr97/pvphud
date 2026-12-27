@@ -25,7 +25,7 @@ jobs:
           END
           cat > build.gradle <<'END'
           plugins { id 'net.fabricmc.fabric-loom-remap' version '1.20-SNAPSHOT' }
-          version = '1.1.0'
+          version = '1.3.0'
           dependencies {
             minecraft 'com.mojang:minecraft:1.21.11'
             mappings loom.officialMojangMappings()
@@ -35,7 +35,7 @@ jobs:
           tasks.withType(JavaCompile).configureEach { options.release = 21 }
           END
           cat > src/main/resources/fabric.mod.json <<'END'
-          {"schemaVersion":1,"id":"pvphud","version":"1.1.0","name":"PvP HUD","environment":"client",
+          {"schemaVersion":1,"id":"pvphud","version":"1.3.0","name":"PvP HUD","environment":"client",
            "mixins":["pvphud.mixins.json"],
            "entrypoints":{"client":["pvphud.PvpHud"]},
            "depends":{"minecraft":"1.21.11","fabric-api":"*"}}
@@ -109,8 +109,8 @@ jobs:
           import net.fabricmc.loader.api.FabricLoader;
 
           public class Config {
-            public static final String[] NAMES = {"Totem size", "Shield size", "Sword size", "Lower fire"};
-            public static final int[] value = {100, 100, 100, 0};
+            public static final String[] NAMES = {"Totem size", "Shield size", "Sword size", "Lower fire", "Totem pop size"};
+            public static final int[] value = {100, 100, 100, 0, 100};
             private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("pvphud.properties");
 
             public static void load() {
@@ -144,8 +144,8 @@ jobs:
             protected void init() {
               for (int i = 0; i < Config.value.length; i++) {
                 final int n = i;
-                final int min = n == 3 ? 0 : 20;
-                final int max = n == 3 ? 50 : 150;
+                final int min = n == 3 ? -40 : 20;
+                final int max = n == 3 ? 60 : 150;
                 addRenderableWidget(new AbstractSliderButton(width / 2 - 100, 50 + n * 26, 200, 20, Component.empty(), (Config.value[n] - min) / (double) (max - min)) {
                   { updateMessage(); }
                   protected void updateMessage() { setMessage(Component.literal(Config.NAMES[n] + ": " + Config.value[n] + "%")); }
@@ -228,10 +228,33 @@ jobs:
           }
           END
           cat > src/main/resources/pvphud.mixins.json <<'END'
-          {"required":true,"package":"pvphud.mixin","compatibilityLevel":"JAVA_21","client":["HandMixin","FireMixin"],"injectors":{"defaultRequire":1}}
+          {"required":true,"package":"pvphud.mixin","compatibilityLevel":"JAVA_21","client":["HandMixin","FireMixin","PopMixin"],"injectors":{"defaultRequire":1}}
           END
           cat > src/main/resources/assets/pvphud/lang/en_us.json <<'END'
           {"key.pvphud.menu":"Open PvP settings"}
+          END
+          cat > src/main/java/pvphud/mixin/PopMixin.java <<'END'
+          package pvphud.mixin;
+
+          import net.minecraft.client.renderer.ScreenEffectRenderer;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.ModifyArg;
+          import pvphud.Config;
+
+          @Mixin(ScreenEffectRenderer.class)
+          public class PopMixin {
+            private static final String SCALE = "Lcom/mojang/blaze3d/vertex/PoseStack;scale(FFF)V";
+
+            @ModifyArg(method = "renderItemActivationAnimation", at = @At(value = "INVOKE", target = SCALE), index = 0)
+            private static float pvphud$x(float v) { return v * Config.value[4] / 100f; }
+
+            @ModifyArg(method = "renderItemActivationAnimation", at = @At(value = "INVOKE", target = SCALE), index = 1)
+            private static float pvphud$y(float v) { return v * Config.value[4] / 100f; }
+
+            @ModifyArg(method = "renderItemActivationAnimation", at = @At(value = "INVOKE", target = SCALE), index = 2)
+            private static float pvphud$z(float v) { return v * Config.value[4] / 100f; }
+          }
           END
       - run: gradle build --no-daemon
       - uses: actions/upload-artifact@v7
