@@ -25,7 +25,7 @@ jobs:
           END
           cat > build.gradle <<'END'
           plugins { id 'net.fabricmc.fabric-loom-remap' version '1.20-SNAPSHOT' }
-          version = '1.3.0'
+          version = '1.4.0'
           dependencies {
             minecraft 'com.mojang:minecraft:1.21.11'
             mappings loom.officialMojangMappings()
@@ -35,7 +35,7 @@ jobs:
           tasks.withType(JavaCompile).configureEach { options.release = 21 }
           END
           cat > src/main/resources/fabric.mod.json <<'END'
-          {"schemaVersion":1,"id":"pvphud","version":"1.3.0","name":"PvP HUD","environment":"client",
+          {"schemaVersion":1,"id":"pvphud","version":"1.4.0","name":"PvP HUD","environment":"client",
            "mixins":["pvphud.mixins.json"],
            "entrypoints":{"client":["pvphud.PvpHud"]},
            "depends":{"minecraft":"1.21.11","fabric-api":"*"}}
@@ -109,8 +109,8 @@ jobs:
           import net.fabricmc.loader.api.FabricLoader;
 
           public class Config {
-            public static final String[] NAMES = {"Totem size", "Shield size", "Sword size", "Lower fire", "Totem pop size"};
-            public static final int[] value = {100, 100, 100, 0, 100};
+            public static final String[] NAMES = {"Totem size", "Shield size", "Sword size", "Lower fire", "Totem pop size", "Sky"};
+            public static final int[] value = {100, 100, 100, 0, 100, 1};
             private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("pvphud.properties");
 
             public static void load() {
@@ -144,11 +144,12 @@ jobs:
             protected void init() {
               for (int i = 0; i < Config.value.length; i++) {
                 final int n = i;
-                final int min = n == 3 ? -40 : 20;
-                final int max = n == 3 ? 60 : 150;
+                final int min = n == 3 ? -40 : n == 5 ? 0 : 20;
+                final int max = n == 3 ? 60 : n == 5 ? 3 : 150;
                 addRenderableWidget(new AbstractSliderButton(width / 2 - 100, 50 + n * 26, 200, 20, Component.empty(), (Config.value[n] - min) / (double) (max - min)) {
                   { updateMessage(); }
-                  protected void updateMessage() { setMessage(Component.literal(Config.NAMES[n] + ": " + Config.value[n] + "%")); }
+                  protected void updateMessage() { String[] skies = {"Normal", "Crimson", "Purple storm", "Ice aurora"};
+                  setMessage(Component.literal(Config.NAMES[n] + ": " + (n == 5 ? skies[Config.value[n]] : Config.value[n] + "%"))); }
                   protected void applyValue() { Config.value[n] = min + (int) Math.round(value * (max - min)); }
                 });
               }
@@ -228,7 +229,7 @@ jobs:
           }
           END
           cat > src/main/resources/pvphud.mixins.json <<'END'
-          {"required":true,"package":"pvphud.mixin","compatibilityLevel":"JAVA_21","client":["HandMixin","FireMixin","PopMixin"],"injectors":{"defaultRequire":1}}
+          {"required":true,"package":"pvphud.mixin","compatibilityLevel":"JAVA_21","client":["HandMixin","FireMixin","PopMixin","SkyMixin"],"injectors":{"defaultRequire":1}}
           END
           cat > src/main/resources/assets/pvphud/lang/en_us.json <<'END'
           {"key.pvphud.menu":"Open PvP settings"}
@@ -254,6 +255,34 @@ jobs:
 
             @ModifyArg(method = "renderItemActivationAnimation", at = @At(value = "INVOKE", target = SCALE), index = 2)
             private static float pvphud$z(float v) { return v * Config.value[4] / 100f; }
+          }
+          END
+          cat > src/main/java/pvphud/mixin/SkyMixin.java <<'END'
+          package pvphud.mixin;
+
+          import net.minecraft.client.Camera;
+          import net.minecraft.client.multiplayer.ClientLevel;
+          import net.minecraft.client.renderer.SkyRenderer;
+          import net.minecraft.client.renderer.state.SkyRenderState;
+          import net.minecraft.world.level.Level;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import pvphud.Config;
+
+          @Mixin(SkyRenderer.class)
+          public class SkyMixin {
+            @Inject(method = "extractRenderState", at = @At("TAIL"))
+            private void pvphud$sky(ClientLevel level, float partial, Camera camera, SkyRenderState state, CallbackInfo ci) {
+              int sky = Config.value[5];
+              if (sky == 0 || level.dimension() != Level.OVERWORLD) return;
+              int[] top = {0, 0xFF7A1630, 0xFF3A1466, 0xFF0B3A5C};
+              int[] glow = {0, 0xFFFF6A28, 0xFFD060FF, 0xFF40FFC0};
+              state.skyColor = top[sky];
+              state.sunriseAndSunsetColor = glow[sky];
+              state.starBrightness = Math.max(state.starBrightness, 0.7f);
+            }
           }
           END
       - run: gradle build --no-daemon
