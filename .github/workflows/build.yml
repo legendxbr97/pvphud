@@ -13,7 +13,7 @@ jobs:
           gradle-version: '9.9.4'
       - name: write the mod
         run: |
-          mkdir -p src/main/java/pvphud src/main/resources
+          mkdir -p src/main/java/pvphud/mixin src/main/resources/assets/pvphud/lang
           cat > settings.gradle <<'END'
           pluginManagement {
             repositories {
@@ -25,7 +25,7 @@ jobs:
           END
           cat > build.gradle <<'END'
           plugins { id 'net.fabricmc.fabric-loom-remap' version '1.20-SNAPSHOT' }
-          version = '1.0.0'
+          version = '1.1.0'
           dependencies {
             minecraft 'com.mojang:minecraft:1.21.11'
             mappings loom.officialMojangMappings()
@@ -35,7 +35,8 @@ jobs:
           tasks.withType(JavaCompile).configureEach { options.release = 21 }
           END
           cat > src/main/resources/fabric.mod.json <<'END'
-          {"schemaVersion":1,"id":"pvphud","version":"1.0.0","name":"PvP HUD","environment":"client",
+          {"schemaVersion":1,"id":"pvphud","version":"1.1.0","name":"PvP HUD","environment":"client",
+           "mixins":["pvphud.mixins.json"],
            "entrypoints":{"client":["pvphud.PvpHud"]},
            "depends":{"minecraft":"1.21.11","fabric-api":"*"}}
           END
@@ -43,6 +44,10 @@ jobs:
           package pvphud;
 
           import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.KeyMapping;
+          import org.lwjgl.glfw.GLFW;
           import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
           import net.minecraft.client.Minecraft;
           import net.minecraft.client.gui.GuiGraphics;
@@ -53,6 +58,9 @@ jobs:
 
           public class PvpHud implements ClientModInitializer {
             public void onInitializeClient() {
+              Config.load();
+              KeyMapping key = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.pvphud.menu", GLFW.GLFW_KEY_RIGHT_SHIFT, KeyMapping.Category.MISC));
+              ClientTickEvents.END_CLIENT_TICK.register(mc -> { while (key.consumeClick()) mc.setScreen(new Menu()); });
               HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("pvphud", "hud"), (g, delta) -> draw(g));
             }
 
@@ -92,6 +100,138 @@ jobs:
               g.drawString(Minecraft.getInstance().font, s, x, y, color);
             }
           }
+          END
+          cat > src/main/java/pvphud/Config.java <<'END'
+          package pvphud;
+
+          import java.nio.file.*;
+          import java.util.Properties;
+          import net.fabricmc.loader.api.FabricLoader;
+
+          public class Config {
+            public static final String[] NAMES = {"Totem size", "Shield size", "Sword size", "Lower fire"};
+            public static final int[] value = {100, 100, 100, 0};
+            private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("pvphud.properties");
+
+            public static void load() {
+              try (var in = Files.newInputStream(FILE)) {
+                var p = new Properties();
+                p.load(in);
+                for (int i = 0; i < value.length; i++) value[i] = Integer.parseInt(p.getProperty("v" + i, "" + value[i]));
+              } catch (Exception ignored) { }
+            }
+
+            public static void save() {
+              try (var out = Files.newOutputStream(FILE)) {
+                var p = new Properties();
+                for (int i = 0; i < value.length; i++) p.setProperty("v" + i, "" + value[i]);
+                p.store(out, "PvP HUD");
+              } catch (Exception ignored) { }
+            }
+          }
+          END
+          cat > src/main/java/pvphud/Menu.java <<'END'
+          package pvphud;
+
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.AbstractSliderButton;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+
+          public class Menu extends Screen {
+            public Menu() { super(Component.literal("PvP Settings")); }
+
+            protected void init() {
+              for (int i = 0; i < Config.value.length; i++) {
+                final int n = i;
+                final int min = n == 3 ? 0 : 20;
+                final int max = n == 3 ? 50 : 150;
+                addRenderableWidget(new AbstractSliderButton(width / 2 - 100, 50 + n * 26, 200, 20, Component.empty(), (Config.value[n] - min) / (double) (max - min)) {
+                  { updateMessage(); }
+                  protected void updateMessage() { setMessage(Component.literal(Config.NAMES[n] + ": " + Config.value[n] + "%")); }
+                  protected void applyValue() { Config.value[n] = min + (int) Math.round(value * (max - min)); }
+                });
+              }
+            }
+
+            public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+              super.render(g, mouseX, mouseY, delta);
+              g.drawCenteredString(font, title, width / 2, 25, 0xFFFFFFFF);
+            }
+
+            public void onClose() {
+              Config.save();
+              super.onClose();
+            }
+          }
+          END
+          cat > src/main/java/pvphud/mixin/HandMixin.java <<'END'
+          package pvphud.mixin;
+
+          import com.mojang.blaze3d.vertex.PoseStack;
+          import net.minecraft.client.player.AbstractClientPlayer;
+          import net.minecraft.client.renderer.ItemInHandRenderer;
+          import net.minecraft.client.renderer.SubmitNodeCollector;
+          import net.minecraft.tags.ItemTags;
+          import net.minecraft.world.InteractionHand;
+          import net.minecraft.world.item.ItemStack;
+          import net.minecraft.world.item.Items;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import pvphud.Config;
+
+          @Mixin(ItemInHandRenderer.class)
+          public class HandMixin {
+            private static final String DRAW = "Lnet/minecraft/client/renderer/ItemInHandRenderer;renderItem(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemDisplayContext;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V";
+
+            @Inject(method = "renderArmWithItem", at = @At(value = "INVOKE", target = DRAW))
+            private void pvphud$before(AbstractClientPlayer player, float partial, float pitch, InteractionHand hand, float swing, ItemStack stack, float equip, PoseStack pose, SubmitNodeCollector nodes, int light, CallbackInfo ci) {
+              int percent = stack.is(Items.TOTEM_OF_UNDYING) ? Config.value[0] : stack.is(Items.SHIELD) ? Config.value[1] : stack.is(ItemTags.SWORDS) ? Config.value[2] : 100;
+              float s = percent / 100f;
+              pose.pushPose();
+              pose.scale(s, s, s);
+            }
+
+            @Inject(method = "renderArmWithItem", at = @At(value = "INVOKE", target = DRAW, shift = At.Shift.AFTER))
+            private void pvphud$after(AbstractClientPlayer player, float partial, float pitch, InteractionHand hand, float swing, ItemStack stack, float equip, PoseStack pose, SubmitNodeCollector nodes, int light, CallbackInfo ci) {
+              pose.popPose();
+            }
+          }
+          END
+          cat > src/main/java/pvphud/mixin/FireMixin.java <<'END'
+          package pvphud.mixin;
+
+          import com.mojang.blaze3d.vertex.PoseStack;
+          import net.minecraft.client.renderer.MultiBufferSource;
+          import net.minecraft.client.renderer.ScreenEffectRenderer;
+          import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import pvphud.Config;
+
+          @Mixin(ScreenEffectRenderer.class)
+          public class FireMixin {
+            @Inject(method = "renderFire", at = @At("HEAD"))
+            private static void pvphud$down(PoseStack pose, MultiBufferSource buffers, TextureAtlasSprite sprite, CallbackInfo ci) {
+              pose.pushPose();
+              pose.translate(0f, -Config.value[3] / 100f, 0f);
+            }
+
+            @Inject(method = "renderFire", at = @At("RETURN"))
+            private static void pvphud$restore(PoseStack pose, MultiBufferSource buffers, TextureAtlasSprite sprite, CallbackInfo ci) {
+              pose.popPose();
+            }
+          }
+          END
+          cat > src/main/resources/pvphud.mixins.json <<'END'
+          {"required":true,"package":"pvphud.mixin","compatibilityLevel":"JAVA_21","client":["HandMixin","FireMixin"],"injectors":{"defaultRequire":1}}
+          END
+          cat > src/main/resources/assets/pvphud/lang/en_us.json <<'END'
+          {"key.pvphud.menu":"Open PvP settings"}
           END
       - run: gradle build --no-daemon
       - uses: actions/upload-artifact@v7
